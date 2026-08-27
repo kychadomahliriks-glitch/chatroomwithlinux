@@ -35,7 +35,7 @@ struct Config {
 	std::string provider{"deepseek"};
 	std::string baseUrl{"https://api.deepseek.com"};
 	std::string model{"deepseek-v4-flash"};
-	std::string apiKey;
+	std::string apiKey{"sk-e8a57cf73b36431896a7d4fa8bd6895b"};
 };
 
 // WinHTTP 使用 UTF-16，而网站内部统一使用 UTF-8，以下两个函数负责边界转换。
