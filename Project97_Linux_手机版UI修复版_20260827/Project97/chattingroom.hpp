@@ -20,12 +20,6 @@
 #include <unordered_set>
 #include <iomanip>
 #include <ctime>
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#include <Windows.h>
-#include <WinSock2.h>
-#include <WS2tcpip.h>
-#else
 #include <arpa/inet.h>
 #include <cerrno>
 #include <csignal>
@@ -37,11 +31,9 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#endif
+
 #include "ai_service.hpp"
-#ifdef _WIN32
-#pragma comment(lib, "Ws2_32.lib")
-#endif
+
 
 namespace fs = std::filesystem;
 namespace chitchat {
@@ -92,25 +84,17 @@ inline std::size_t nextForumCommentId = 1;
 inline bool forumLoaded = false;
 
 // 平台套接字类型统一别名，避免业务层散落 Windows/Linux 条件判断。
-#ifdef _WIN32
-using SocketHandle = SOCKET;
-using SocketLength = int;
-constexpr SocketHandle INVALID_HANDLE = INVALID_SOCKET;
-#else
+
 using SocketHandle = int;
 using SocketLength = socklen_t;
 constexpr SocketHandle INVALID_HANDLE = -1;
-#endif
+
 
 // RAII 包装：Windows 负责初始化 Winsock，Linux 分支不需要全局初始化。
 struct Winsock {
-#ifdef _WIN32
-	WSADATA data{};
-	bool ok{WSAStartup(MAKEWORD(2, 2), &data) == 0};
-	~Winsock() { if (ok) WSACleanup(); }
-#else
+
 	bool ok{true};
-#endif
+
 };
 
 struct Socket {
@@ -118,11 +102,9 @@ struct Socket {
 	explicit Socket(SocketHandle s) : value(s) {}
 	~Socket() {
 		if (value == INVALID_HANDLE) return;
-#ifdef _WIN32
-		closesocket(value);
-#else
+
 		close(value);
-#endif
+
 	}
 	Socket(const Socket&) = delete;
 	Socket& operator=(const Socket&) = delete;
@@ -273,33 +255,23 @@ inline std::string visitorJson(SocketHandle s, const fs::path& root) {
 }
 
 inline fs::path appDir() {
-#ifdef _WIN32
-	std::array<wchar_t, 32768> b{};
-	DWORD n = GetModuleFileNameW(nullptr, b.data(), static_cast<DWORD>(b.size()));
-	return fs::path(std::wstring_view(b.data(), n)).parent_path();
-#else
+
 	// Linux 通过 /proc/self/exe 获得程序真实位置，静态页面与数据均相对可执行文件存放。
 	std::array<char, PATH_MAX> path{};
 	const ssize_t length = readlink("/proc/self/exe", path.data(), path.size() - 1);
 	if (length <= 0) return fs::current_path();
 	return fs::path(std::string_view(path.data(), static_cast<std::size_t>(length))).parent_path();
-#endif
+
 }
 
 // Windows 在文件系统边界把 UTF-8 转为宽字符；Linux 原生路径字节即使用 UTF-8。
 inline fs::path utf8Path(std::string_view text) {
 	if (text.empty()) return {};
-#ifdef _WIN32
-	const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0);
-	if (n <= 0) return {};
-	std::wstring wide(static_cast<std::size_t>(n), L'\0');
-	MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), wide.data(), n);
-	return fs::path(wide);
-#else
+
 	// std::filesystem::path 不保证所有标准库版本都直接接受 string_view，
 	// 先复制为 string 可兼容 GCC 11 等服务器常用编译器。
 	return fs::path(std::string(text));
-#endif
+
 }
 
 inline std::string typeFor(const fs::path& p) {
@@ -336,23 +308,7 @@ inline void response(SocketHandle s, int code, std::string_view reason, std::str
 }
 
 inline bool fileResponse(SocketHandle s, const fs::path& p, std::string_view download = {}) {
-#ifdef _WIN32
-	// Windows 分支继续使用标准文件流分块发送，保持现有 WinSock 行为。
-	std::ifstream f(p, std::ios::binary);
-	if (!f) return false;
-	std::ostringstream h;
-	h << "HTTP/1.1 200 OK\r\nContent-Type: " << typeFor(p) << "\r\nContent-Length: "
-	  << fs::file_size(p) << "\r\nConnection: close\r\n";
-	if (!download.empty()) h << "Content-Disposition: attachment; filename*=UTF-8''" << download << "\r\n";
-	h << "\r\n";
-	if (!sendAll(s, h.str())) return false;
-	std::array<char, 65536> b{};
-	while (f) {
-		f.read(b.data(), b.size());
-		if (f.gcount() > 0 && !sendAll(s, b.data(), static_cast<std::size_t>(f.gcount()))) return false;
-	}
-	return true;
-#else
+
 	// Linux 使用内核 sendfile 在文件描述符和 socket 之间直接搬运数据，
 	// 避免“大文件 -> 用户态缓冲区 -> socket”的额外复制，同时仍复用现有 HTTP 路由、
 	// 话题目录和文件名校验，不另开 6060 端口，也不会绕过文件访问规则。
@@ -379,7 +335,7 @@ inline bool fileResponse(SocketHandle s, const fs::path& p, std::string_view dow
 		return false;
 	}
 	return true;
-#endif
+
 }
 
 // 请求结构
@@ -694,11 +650,9 @@ inline void loadHistory(const fs::path& root) {
 // Windows 与 Linux 的线程安全本地时间函数参数顺序不同，在此统一封装。
 // 导出失败时保留清零后的 tm，避免使用非线程安全的 std::localtime 静态缓冲区。
 inline bool toLocalTime(std::time_t value, std::tm& local) {
-#ifdef _WIN32
-	return localtime_s(&local, &value) == 0;
-#else
+
 	return localtime_r(&value, &local) != nullptr;
-#endif
+
 }
 
 inline std::string exportedHistory(std::size_t room, bool anonymous) {
@@ -779,14 +733,11 @@ inline bool saveAiConfig(const fs::path& root, const ai::Config& config) {
 		<< "api_key " << std::quoted(config.apiKey) << '\n';
 	output.close();
 	if (!output.good()) return false;
-#ifdef _WIN32
-	return MoveFileExW(temporary.c_str(), (root / "ai_config.dat").c_str(),
-		MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
-#else
+
 	std::error_code error;
 	fs::rename(temporary, root / "ai_config.dat", error); // POSIX rename 可原子替换同文件系统中的目标。
 	return !error;
-#endif
+
 }
 
 inline std::string aiConfigJson(const fs::path& root) {
@@ -899,17 +850,9 @@ inline bool rewriteSummaries(const fs::path& root) {
 }
 
 inline std::string pathUtf8(const fs::path& path) {
-#ifdef _WIN32
-	const std::wstring wide = path.filename().wstring();
-	if (wide.empty()) return {};
-	const int length = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
-	if (length <= 0) return {};
-	std::string utf8(static_cast<std::size_t>(length), '\0');
-	WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), utf8.data(), length, nullptr, nullptr);
-	return utf8;
-#else
+
 	return path.filename().string();
-#endif
+
 }
 
 inline void writeLe16(std::ofstream& output, std::uint16_t value) {
@@ -1732,55 +1675,15 @@ public:
 			}
 			catch (const std::exception& error) {
 				std::cerr << "worker creation failed: " << error.what() << '\n';
-#ifdef _WIN32
-				closesocket(accepted);
-#else
+
 				close(accepted);
-#endif
+
 				return false;
 			}
 		};
 
-		Winsock w;
-		if (!w.ok) return 1;
+	
 
-#ifdef _WIN32
-		Socket listener(socket(AF_INET, SOCK_STREAM, IPPROTO_TCP));
-		if (listener.value == INVALID_HANDLE) return 1;
-
-		sockaddr_in a{};
-		a.sin_family = AF_INET;
-		inet_pton(AF_INET, "0.0.0.0", &a.sin_addr);
-		bool bound = false;
-		for (unsigned short candidate = PORT_BEGIN; candidate <= PORT_END; ++candidate) {
-			a.sin_port = htons(candidate);
-			if (bind(listener.value, reinterpret_cast<const sockaddr*>(&a), sizeof(a)) == 0) {
-				activePort = candidate; bound = true; break;
-			}
-		}
-		if (!bound) {
-			std::cerr << "bind failed: " << WSAGetLastError() << '\n';
-			return 1;
-		}
-		if (listen(listener.value, SOMAXCONN) != 0) return 1;
-
-		std::cout << "Server started at http://127.0.0.1:" << activePort << "/\n";
-		// 调试时如需提示手动停止服务，可在此输出“按 Ctrl+C 停止”。
-
-		const fs::path root = appDir();
-		for (;;) {
-			if (x == 1)break;
-			SocketHandle accepted = accept(listener.value, nullptr, nullptr);
-			if (accepted == INVALID_HANDLE) continue;
-			DWORD timeout = 10000;
-			setsockopt(accepted, SOL_SOCKET, SO_RCVTIMEO,
-				reinterpret_cast<const char*>(&timeout), sizeof(timeout));
-			setsockopt(accepted, SOL_SOCKET, SO_SNDTIMEO,
-				reinterpret_cast<const char*>(&timeout), sizeof(timeout));
-			dispatch(accepted, root);
-		}
-		return 0;
-#else
 		// Linux 忽略 SIGPIPE，客户端提前断开时 send 返回错误而不是终止整个服务进程。
 		std::signal(SIGPIPE, SIG_IGN);
 		Socket listener(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0));
@@ -1842,7 +1745,7 @@ public:
 				dispatch(descriptor, root);
 			}
 		}
-#endif
+
 		return 0;
 	}
 };
